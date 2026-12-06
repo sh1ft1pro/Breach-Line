@@ -1,0 +1,7 @@
+# REM_FIELD_CONFIG_V1
+NAME=Тренировочный полигон
+FLOOR=metal
+[OBJECTS]
+OBJ=240,140,40,260,wall,brick,0
+OBJ=720,180,40,260,wall,brick,0
+OBJ=460,260,44,44,box,stone_box,13

@@ -1,0 +1,20 @@
+# REM_MCU_CONFIG_V1
+DATE=2026-12-06 15:11:27
+[PINS]
+M1_L298N=ENA:5,IN1:22,IN2:23
+M2_L298N=ENB:6,IN3:24,IN4:25
+M3_L298N=ENA:9,IN1:26,IN2:27
+M4_L298N=ENB:10,IN3:28,IN4:29
+ACT_DRV=ACT1:3,ACT2:4,ACT3:7
+RADIO_RF=CE:9,CSN:10,IRQ:2
+[PARAMS]
+baud_rate=115200
+remote_baud=115200
+modbus_addr=1
+base_speed_pwm=210
+turn_speed_pwm=180
+packet_delay_ms=40
+cmd_timeout_ms=350
+lrc_check_en=1
+watchdog_en=1
+line_ending=CRLF

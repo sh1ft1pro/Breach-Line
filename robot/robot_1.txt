@@ -1,0 +1,8 @@
+# REM_ROBOT_CONFIG_V1
+NAME=Eurobot 4WD Omni
+SHAPE=rect
+[MOTORS]
+MOTOR=1,36,-44,omni,0,22
+MOTOR=2,36,44,omni,0,22
+MOTOR=3,-36,-44,omni,0,22
+MOTOR=4,-36,44,omni,0,22

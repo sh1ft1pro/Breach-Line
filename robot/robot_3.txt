@@ -1,0 +1,6 @@
+# REM_ROBOT_CONFIG_V1
+NAME=Eurobot 2WD Standard
+SHAPE=square
+[MOTORS]
+MOTOR=1,0,-44,standard,0,22
+MOTOR=2,0,44,standard,0,22
