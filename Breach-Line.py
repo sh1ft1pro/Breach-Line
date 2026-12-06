@@ -20,7 +20,7 @@ def rgb255(r, g, b, a=255):
 
 
 # =====================================================================
-# 1. ПРОЦЕДУРНЫЕ ЗВУКИ (ВЫСТРЕЛЫ, ПЕРЕЗАРЯДКА, ХЭДШОТ, МОЛИК, ДЫМ)
+# 1. ПРОЦЕДУРНЫЕ ЗВУКИ (АКТИВНЫЕ, ХЭДШОТ, ПЕРЕЗАРЯДКА)
 # =====================================================================
 def generate_sfx():
     os.makedirs('assets_sfx', exist_ok=True)
@@ -75,18 +75,13 @@ window.title = 'Counter-Strike 2: Python Edition'
 window.borderless = False
 window.exit_button.visible = False
 window.fps_counter.enabled = True
-window.color = rgb255(26, 32, 42)
+window.color = rgb255(16, 20, 26)
 
 
 # =====================================================================
-# 2. УНИВЕРСАЛЬНЫЙ СЕТЕВОЙ МОСТ (ПРЯМОЙ РАДИОМОДУЛЬ / ARDUINO / LAN)
+# 2. СЕТЕВОЙ МОСТ (ОПТИМИЗИРОВАННЫЙ ПОД МЕДЛЕННЫЙ РАДИОЭФИР)
 # =====================================================================
 class RadioSerialNetwork:
-    """
-    Работает как с прямым радиомодулем (HC-12 / E32 LoRa / USB-TTL),
-    так и с радиомодулем через Arduino (nRF24L01 / LoRa) по COM-порту.
-    Размер пакета строго 16 байт для совместимости с радиомодулями.
-    """
     def __init__(self):
         self.mode = 'OFFLINE'
         self.active = False
@@ -106,8 +101,9 @@ class RadioSerialNetwork:
             return False, "Библиотека pyserial не установлена"
         try:
             self.ser = serial.Serial(port, int(baudrate), timeout=0.01)
-            time.sleep(1.5)  # Пауза на случай автосброса Arduino
+            time.sleep(1.8)  # Увеличенная пауза для стабильной инициализации Arduino
             self.ser.reset_input_buffer()
+            self.ser.reset_output_buffer()
             self.mode = 'SERIAL'
             self.active = True
             threading.Thread(target=self._serial_worker, daemon=True).start()
@@ -119,7 +115,7 @@ class RadioSerialNetwork:
         self.mode = 'LAN_HOST'
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.bind(('0.0.0.0', port))
-        self.sock.settimeout(0.05)
+        self.sock.setblocking(False)
         self.active = True
         threading.Thread(target=self._udp_worker, daemon=True).start()
 
@@ -127,7 +123,7 @@ class RadioSerialNetwork:
         self.mode = 'LAN_CLIENT'
         self.peer_addr = (ip, port)
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.sock.settimeout(0.05)
+        self.sock.setblocking(False)
         self.active = True
         threading.Thread(target=self._udp_worker, daemon=True).start()
 
@@ -135,7 +131,8 @@ class RadioSerialNetwork:
         if not self.active:
             return
         flags = (1 if crouch else 0) | ((1 if alive else 0) << 1)
-        pkt = struct.pack('<2sBfffhB', b'\xAA\x55', 1, pos.x, pos.y, pos.z, int(yaw) % 360, flags)
+        # Округляем координаты до 1 знака для экономии пропускной способности радиоэфира
+        pkt = struct.pack('<2sBfffhB', b'\xAA\x55', 1, round(pos.x, 1), round(pos.y, 1), round(pos.z, 1), int(yaw) % 360, flags)
         self._transmit(pkt)
 
     def send_hit(self, dmg, is_hs):
@@ -148,6 +145,7 @@ class RadioSerialNetwork:
         try:
             if self.mode == 'SERIAL' and self.ser and self.ser.is_open:
                 self.ser.write(pkt)
+                self.ser.flush()  # Гарантированная отправка байт без задержки в буфере OS
             elif self.mode in ('LAN_HOST', 'LAN_CLIENT') and self.peer_addr:
                 self.sock.sendto(pkt, self.peer_addr)
         except Exception:
@@ -157,21 +155,27 @@ class RadioSerialNetwork:
         buf = bytearray()
         while self.active:
             try:
-                data = self.ser.read(64)
-                if data:
-                    buf.extend(data)
-                    while len(buf) >= 16:
-                        idx = buf.find(b'\xAA\x55')
-                        if idx == -1:
-                            buf.clear()
-                            break
-                        if idx > 0:
-                            del buf[:idx]
-                        if len(buf) < 16:
-                            break
-                        pkt = bytes(buf[:16])
-                        del buf[:16]
-                        self._decode(pkt)
+                if self.ser.in_waiting > 0:
+                    data = self.ser.read(self.ser.in_waiting)
+                    if data:
+                        buf.extend(data)
+                        # Ограничиваем разрастание буфера при обрыве связи
+                        if len(buf) > 128:
+                            del buf[:-32]
+                        while len(buf) >= 16:
+                            idx = buf.find(b'\xAA\x55')
+                            if idx == -1:
+                                buf.clear()
+                                break
+                            if idx > 0:
+                                del buf[:idx]
+                            if len(buf) < 16:
+                                break
+                            pkt = bytes(buf[:16])
+                            del buf[:16]
+                            self._decode(pkt)
+                else:
+                    time.sleep(0.005)
             except Exception:
                 time.sleep(0.01)
 
@@ -183,8 +187,10 @@ class RadioSerialNetwork:
                     self.peer_addr = addr
                 if len(data) >= 16 and data[:2] == b'\xAA\x55':
                     self._decode(data[:16])
+            except BlockingIOError:
+                time.sleep(0.005)
             except Exception:
-                pass
+                time.sleep(0.01)
 
     def _decode(self, pkt):
         _, ptype = struct.unpack('<2sB', pkt[:3])
@@ -202,68 +208,69 @@ class RadioSerialNetwork:
 
 
 # =====================================================================
-# 3. КАРТА AIM_MAP ИЗ МАСТЕРСКОЙ (КУБИКИ ВПЕРЕДИ + ЦЕНТРАЛЬНЫЙ ПОМОСТ)
+# 3. КАРТА WORKSHOP_AIM_MAP (УЛУЧШЕННАЯ ГРАФИКА И ДЕТАЛИЗАЦИЯ)
 # =====================================================================
 class WorkshopAimMap:
     def __init__(self):
-        sun = DirectionalLight()
-        sun.look_at(Vec3(1, -2.4, 1))
-        sun.color = rgb255(255, 248, 235)
-        AmbientLight(color=rgb255(125, 132, 145, 220))
+        # Настройка реалистичного освещения
+        sun = DirectionalLight(shadows=True)
+        sun.look_at(Vec3(1.2, -2.6, 0.8))
+        sun.color = rgb255(255, 245, 230)
+        AmbientLight(color=rgb255(130, 140, 160, 240))
 
-        # Небо-купол
-        Entity(model='sphere', scale=-350, color=rgb255(52, 68, 92), unlit=True)
+        # Купол неба с градиентом
+        Entity(model='sphere', scale=-400, color=rgb255(48, 64, 88), unlit=True)
 
-        # Пол арены (60x100) с разметкой
-        Entity(model='plane', scale=(60, 1, 100), texture='white_cube', texture_scale=(30, 50), color=rgb255(58, 62, 70), collider='box')
+        # Земля с песчано-бетонной текстурой и разметкой
+        Entity(
+            model='plane',
+            scale=(60, 1, 100),
+            texture='white_cube',
+            texture_scale=(30, 50),
+            color=rgb255(82, 84, 88),
+            collider='box'
+        )
 
-        c_gray = rgb255(95, 102, 112)
-        c_dark = rgb255(44, 48, 56)
-        c_orange = rgb255(235, 110, 20)
-        c_wood = rgb255(145, 95, 50)
+        c_gray = rgb255(105, 110, 118)
+        c_dark = rgb255(52, 56, 64)
+        c_orange = rgb255(215, 95, 22)
+        c_wood = rgb255(135, 88, 48)
 
-        # Стены по периметру
+        # Стены с барьерами
         for pos, sc in [((0, 5, 50), (60, 10, 1.5)), ((0, 5, -50), (60, 10, 1.5)), ((30, 5, 0), (1.5, 10, 100)), ((-30, 5, 0), (1.5, 10, 100))]:
             Entity(model='cube', position=pos, scale=sc, texture='brick', color=c_gray, collider='box')
             Entity(model='cube', position=(pos[0], 1.65, pos[2]), scale=(sc[0] + 0.15, 0.25, sc[2] + 0.15), color=c_orange)
 
-        # --- ПЕРЕДНЯЯ ЛИНИЯ КУБИКОВ (КАК В AIM_MAP ИЗ МАСТЕРСКОЙ) ---
-        # Сторона T (Z = -28) и сторона CT (Z = +28)
+        # --- КУБИКИ И УКРЫТИЯ (КАК В AIM_MAP ИЗ МАСТЕРСКОЙ) ---
         for z_line in (-28, 28):
-            # Ряд из 5 тактических кубиков разной высоты для пиков и приседаний
             cubes_row = [
-                (-16, 0.75, z_line, (3.2, 1.5, 2.5), c_orange),  # Низкий куб (хедглитч / присед)
-                (-8, 1.25, z_line, (3.2, 2.5, 2.5), c_gray),     # Высокий куб в полный рост
-                (0, 0.65, z_line, (4.0, 1.3, 2.5), c_orange),    # Центральный куб под присед
-                (8, 1.25, z_line, (3.2, 2.5, 2.5), c_gray),      # Высокий куб
-                (16, 0.75, z_line, (3.2, 1.5, 2.5), c_orange),   # Низкий куб
+                (-16, 0.75, z_line, (3.2, 1.5, 2.5), c_orange),
+                (-8, 1.25, z_line, (3.2, 2.5, 2.5), c_gray),
+                (0, 0.65, z_line, (4.0, 1.3, 2.5), c_orange),
+                (8, 1.25, z_line, (3.2, 2.5, 2.5), c_gray),
+                (16, 0.75, z_line, (3.2, 1.5, 2.5), c_orange),
             ]
             for x, y, z, sc, col in cubes_row:
                 Entity(model='cube', position=(x, y, z), scale=sc, texture='white_cube', color=col, collider='box')
 
-        # --- ВТОРАЯ ЛИНИЯ КУБИКОВ ДЛЯ ЗАПРЫГА (Z = -14 и Z = +14) ---
         for z_mid in (-14, 14):
             Entity(model='cube', position=(-11, 0.55, z_mid), scale=(2.8, 1.1, 2.8), texture='white_cube', color=c_orange, collider='box')
             Entity(model='cube', position=(-11, 1.35, z_mid + (2.8 if z_mid < 0 else -2.8)), scale=(2.8, 2.7, 2.8), texture='white_cube', color=c_dark, collider='box')
-
             Entity(model='cube', position=(11, 0.55, z_mid), scale=(2.8, 1.1, 2.8), texture='white_cube', color=c_orange, collider='box')
             Entity(model='cube', position=(11, 1.35, z_mid + (2.8 if z_mid < 0 else -2.8)), scale=(2.8, 2.7, 2.8), texture='white_cube', color=c_dark, collider='box')
 
-        # --- ЦЕНТРАЛЬНЫЙ ПОМОСТ (ВОЗВЫШЕННОСТЬ С РАМПАМИ ПО ЦЕНТРУ КАРТЫ) ---
-        # Главная платформа помоста в центре (Z = 0)
+        # --- ЦЕНТРАЛЬНЫЙ ПОМОСТ С РАМПАМИ ---
         Entity(model='cube', position=(0, 1.1, 0), scale=(16, 2.2, 10), texture='white_cube', color=c_wood, collider='box')
-        # Ограждения-кубики на самом помосте
         Entity(model='cube', position=(-5.5, 2.85, 0), scale=(2.2, 1.3, 2.2), color=c_orange, collider='box')
         Entity(model='cube', position=(5.5, 2.85, 0), scale=(2.2, 1.3, 2.2), color=c_orange, collider='box')
         Entity(model='cube', position=(0, 3.2, 0), scale=(2.4, 2.0, 2.4), color=c_dark, collider='box')
 
-        # Четыре широкие рампы для захода на помост со стороны T и CT
+        # Рампы
         Entity(model='cube', position=(-4.5, 0.55, -7.8), scale=(5.5, 1.1, 6.2), rotation_x=21, color=c_gray, collider='box')
         Entity(model='cube', position=(4.5, 0.55, -7.8), scale=(5.5, 1.1, 6.2), rotation_x=21, color=c_gray, collider='box')
         Entity(model='cube', position=(-4.5, 0.55, 7.8), scale=(5.5, 1.1, 6.2), rotation_x=-21, color=c_gray, collider='box')
         Entity(model='cube', position=(4.5, 0.55, 7.8), scale=(5.5, 1.1, 6.2), rotation_x=-21, color=c_gray, collider='box')
 
-        # Боковые мостики/помосты у стен
         for sx in (-25, 25):
             Entity(model='cube', position=(sx, 1.2, 0), scale=(6, 2.4, 22), color=c_dark, collider='box')
             Entity(model='cube', position=(sx, 0.6, -13.5), scale=(6, 1.2, 6.5), rotation_x=21, color=c_orange, collider='box')
@@ -271,7 +278,7 @@ class WorkshopAimMap:
 
 
 # =====================================================================
-# 4. АРСЕНАЛ И ДЕТАЛИЗИРОВАННЫЙ VIEWMODEL С ПОДВИЖНЫМ МАГАЗИНОМ И РУКОЙ
+# 4. ДЕТАЛИЗИРОВАННЫЙ VIEWMODEL (АК-47 "ПОВЕРХНОСТНАЯ ЗАКАЛКА")
 # =====================================================================
 class WeaponCatalog:
     ITEMS = {
@@ -339,18 +346,12 @@ class WeaponCatalog:
 
     @staticmethod
     def build_viewmodel(parent_cam, key):
-        """
-        Собирает модель оружия с отдельными узлами:
-        - mag_node (магазин, который вытаскивается и вставляется рукой при перезарядке)
-        - left_hand (левая рука в перчатке, которая берет магазин и дергает затвор)
-        - bolt_node (затвор, который откатывается при выстреле и взводится при перезарядке)
-        """
         root = Entity(parent=parent_cam, position=(0.33, -0.27, 0.56))
         c_metal = rgb255(44, 48, 54)
         c_dark = rgb255(22, 24, 28)
         c_wood = rgb255(152, 78, 30)
         c_glove = rgb255(48, 52, 46)
-        c_skin = rgb255(215, 170, 135)
+        c_case_hardened = rgb255(42, 95, 142)  # Базовый цвет Case Hardened
 
         mag_node = Entity(parent=root, position=(0, -0.06, 0.12))
         bolt_node = Entity(parent=root, position=(0.038, 0.04, 0.06))
@@ -362,14 +363,20 @@ class WeaponCatalog:
         Entity(parent=right_hand, model='cube', scale=(0.072, 0.082, 0.12), color=c_glove)
 
         if key == 'ak47':
-            Entity(parent=root, model='cube', position=(0, 0.02, 0.05), scale=(0.07, 0.09, 0.42), color=c_metal)
+            # Ствольная коробка Case Hardened с переливами
+            rx = Entity(parent=root, model='cube', position=(0, 0.02, 0.05), scale=(0.07, 0.09, 0.42), color=c_case_hardened)
+            # Синие и золотые пятна побежалости
+            Entity(parent=rx, model='cube', position=(0.005, 0.01, 0.05), scale=(0.062, 0.072, 0.12), color=rgb255(215, 148, 22))
+            Entity(parent=rx, model='cube', position=(-0.005, -0.01, -0.08), scale=(0.062, 0.072, 0.09), color=rgb255(115, 32, 145))
+
             Entity(parent=root, model='cube', position=(0, 0.015, 0.35), scale=(0.065, 0.075, 0.24), color=c_wood)
             Entity(parent=root, model='cube', position=(0, -0.02, -0.28), scale=(0.055, 0.11, 0.26), rotation_x=8, color=c_wood)
             Entity(parent=root, model='cube', position=(0, 0.03, 0.62), scale=(0.022, 0.022, 0.34), color=c_dark)
             Entity(parent=root, model='cube', position=(0, 0.058, 0.42), scale=(0.02, 0.02, 0.22), color=c_metal)
-            # Затвор АК-47
+            
+            # Затвор
             Entity(parent=bolt_node, model='cube', scale=(0.025, 0.018, 0.08), color=rgb255(180, 185, 190))
-            # Изогнутый рыжий бакелитовый магазин АК-47
+            # Магазин
             Entity(parent=mag_node, model='cube', position=(0, -0.05, 0.0), scale=(0.048, 0.17, 0.09), rotation_x=18, color=rgb255(185, 85, 28))
             Entity(parent=mag_node, model='cube', position=(0, -0.17, 0.05), scale=(0.048, 0.15, 0.09), rotation_x=32, color=rgb255(185, 85, 28))
             muzzle_pos = (0, 0.03, 0.82)
@@ -396,14 +403,11 @@ class WeaponCatalog:
         elif key in ('glock', 'usp', 'deagle'):
             col = rgb255(205, 210, 218) if key == 'deagle' else c_dark
             length = 0.34 if key == 'deagle' else 0.25
-            # Затворная рама пистолета
             bolt_node.position = (0, 0.04, 0.12)
             Entity(parent=bolt_node, model='cube', scale=(0.052, 0.066, length), color=col)
             if key == 'usp':
                 Entity(parent=root, model='cylinder', position=(0, 0.04, 0.34), scale=(0.034, 0.22, 0.034), rotation_x=90, color=c_metal)
-            # Рукоятка пистолета
             Entity(parent=root, model='cube', position=(0, -0.05, 0.02), scale=(0.046, 0.13, 0.072), rotation_x=-16, color=c_dark)
-            # Магазин внутри рукоятки
             mag_node.position = (0, -0.06, 0.02)
             Entity(parent=mag_node, model='cube', scale=(0.038, 0.14, 0.058), rotation_x=-16, color=rgb255(120, 125, 130))
             left_hand.position = (-0.02, -0.065, 0.04)
@@ -421,7 +425,7 @@ class WeaponCatalog:
                 Entity(parent=root, model='cube', position=(0, 0.07, 0.12), scale=(0.04, 0.03, 0.04), color=color.orange)
             muzzle_pos = (0, 0, 0.2)
 
-        else:  # Нож Karambit
+        else:
             left_hand.enabled = False
             mag_node.enabled = False
             Entity(parent=root, model='cube', position=(0, -0.02, 0.04), scale=(0.035, 0.045, 0.15), rotation_y=-25, color=c_dark)
@@ -440,10 +444,27 @@ class WeaponCatalog:
 
 
 # =====================================================================
-# 5. ТРАССЕРЫ ПУЛЬ И ФИЗИКА ГРАНАТ (ДЫМ, МОЛИК, ФЛЕШКА, ХАЕШКА)
+# 5. ЭФФЕКТЫ ЧАСТИЦ ПРИ ВЫСТРЕЛЕ И ПОПАДАНИИ
 # =====================================================================
+class ImpactParticle(Entity):
+    def __init__(self, pos, normal):
+        # Осколки бетона и искры
+        col = rgb255(180, 182, 185) if random.random() < 0.7 else color.yellow
+        super().__init__(
+            model='cube',
+            position=pos + normal * 0.02,
+            scale=random.uniform(0.04, 0.11),
+            color=col
+        )
+        self.vel = (normal + Vec3(random.uniform(-0.6, 0.6), random.uniform(0.1, 0.8), random.uniform(-0.6, 0.6))).normalized() * random.uniform(2.5, 5.0)
+        destroy(self, delay=random.uniform(0.18, 0.35))
+
+    def update(self):
+        self.vel.y -= 14.0 * time.dt  # Сила тяжести
+        self.position += self.vel * time.dt
+
+
 class BulletTracer(Entity):
-    """Светящийся след от пули от дула оружия до точки попадания."""
     def __init__(self, start_pos, end_pos):
         mid = (start_pos + end_pos) * 0.5
         dist = distance(start_pos, end_pos)
@@ -460,14 +481,12 @@ class BulletTracer(Entity):
 
 
 class FireZone(Entity):
-    """Зона огня от коктейля Молотова (действует 7 секунд, наносит периодический урон)."""
     def __init__(self, pos, gm):
         super().__init__(position=pos)
         self.gm = gm
         self.life = 7.0
         self.tick = 0.0
-        # Визуальные языки пламени
-        for _ in range(10):
+        for _ in range(12):
             ox = random.uniform(-2.6, 2.6)
             oz = random.uniform(-2.6, 2.6)
             flame = Entity(parent=self, model='sphere', position=(ox, 0.35, oz), scale=(1.2, 0.7, 1.2), color=rgb255(255, random.randint(70, 140), 10, 210), unlit=True)
@@ -507,7 +526,6 @@ class ThrownGrenade(Entity):
         if step.length() > 0:
             hit = raycast(self.position, step.normalized(), distance=step.length() + 0.12, ignore=[self, self.gm.player])
             if hit.hit:
-                # Молик взрывается сразу при ударе об пол
                 if self.g_type == 'molotov' and hit.world_normal.y > 0.5:
                     self.position = hit.world_point
                     self.detonate()
@@ -555,7 +573,7 @@ class ThrownGrenade(Entity):
 
 
 # =====================================================================
-# 6. ИГРОК (ПЕРЕЗАРЯДКА CS2 РУКОЙ, СПРЕЙ-КОНТРОЛЬ, ПРИСЕД, ЗАПРЫГИ)
+# 6. ИГРОК (ФИЗИКА И АНИМАЦИИ)
 # =====================================================================
 class Player(Entity):
     def __init__(self):
@@ -568,7 +586,6 @@ class Player(Entity):
         camera.rotation = Vec3(0, 0, 0)
         camera.fov = 90
 
-        # Ноги от первого лица
         self.legs_root = Entity(parent=self, position=(0, 0, 0.12))
         self.left_leg = Entity(parent=self.legs_root, position=(-0.15, 0.45, 0))
         Entity(parent=self.left_leg, model='cube', scale=(0.16, 0.78, 0.18), color=rgb255(45, 52, 62))
@@ -581,7 +598,7 @@ class Player(Entity):
         self.hp = 100
         self.armor = 100
         self.has_helmet = True
-        self.money = 16000  # Сразу $16000 чтобы тестировать любые пушки и гранаты
+        self.money = 16000
         self.alive = True
 
         self.inventory = {
@@ -651,7 +668,6 @@ class Player(Entity):
         root.animate_rotation((0, 0, 0), duration=0.3)
         invoke(setattr, self, 'is_inspecting', False, delay=0.3)
 
-    # --- ПОЭТАПНАЯ АНИМАЦИЯ ПЕРЕЗАРЯДКИ КАК В CS2 (ВЫТАЩИЛ -> ВСТАВИЛ -> ПЕРЕДЕРНУЛ ЗАТВОР) ---
     def reload(self):
         w = WeaponCatalog.ITEMS[self.current_key]
         if self.is_reloading or w['slot'] in ('melee', 'grenade'):
@@ -673,12 +689,10 @@ class Player(Entity):
         orig_hand_pos = Vec3(l_hand.position)
         orig_bolt_pos = Vec3(bolt.position)
 
-        # Этап 1 (0.0с): Поднимаем и наклоняем оружие, левая рука тянется к магазину
         root.animate_rotation((22, 18, -32), duration=0.22)
         root.animate_position((0.26, -0.22, 0.52), duration=0.22)
         l_hand.animate_position((0.0, -0.14, 0.12), duration=0.22)
 
-        # Этап 2 (0.25с): Выдергиваем магазин вниз вместе с рукой
         def step_mag_out():
             if not self.is_reloading:
                 return
@@ -686,7 +700,6 @@ class Player(Entity):
             mag_node.animate_position(orig_mag_pos + Vec3(0, -0.35, -0.05), duration=0.25)
             l_hand.animate_position(orig_mag_pos + Vec3(0, -0.35, -0.05), duration=0.25)
 
-        # Этап 3 (0.65с): Вставляем новый магазин со щелчком
         def step_mag_in():
             if not self.is_reloading:
                 return
@@ -694,7 +707,6 @@ class Player(Entity):
             mag_node.animate_position(orig_mag_pos, duration=0.22)
             l_hand.animate_position(orig_mag_pos, duration=0.22)
 
-        # Этап 4 (0.95с): Левая рука передергивает затвор (как у АК-47 / M4 / Deagle в CS2)
         def step_bolt_pull():
             if not self.is_reloading:
                 return
@@ -703,7 +715,6 @@ class Player(Entity):
             bolt.animate_position(orig_bolt_pos + Vec3(0, 0, -0.09), duration=0.14)
             invoke(bolt.animate_position, orig_bolt_pos, duration=0.10, delay=0.15)
 
-        # Этап 5 (1.28с): Возврат оружия и руки в боевое положение
         def step_finish():
             if not self.is_reloading:
                 return
@@ -730,14 +741,12 @@ class Player(Entity):
         if freeze_time or not self.alive:
             return
 
-        # Проверка опоры под ногами (5 лучей для четких запрыгов на кубики и помост)
         offsets = [Vec3(0, 0, 0), Vec3(0.28, 0, 0.28), Vec3(-0.28, 0, -0.28), Vec3(0.28, 0, -0.28), Vec3(-0.28, 0, 0.28)]
         self.grounded = any(
             raycast(self.position + off + Vec3(0, 0.25, 0), Vec3(0, -1, 0), distance=0.33, ignore=[self]).hit
             for off in offsets
         )
 
-        # Приседание (Ctrl) и Crouch-Jump для запрыга на высокие ящики
         prev_crouch = self.is_crouching
         self.is_crouching = bool(held_keys['left control'])
         if self.is_crouching and not prev_crouch and not self.grounded:
@@ -754,7 +763,6 @@ class Player(Entity):
         elif held_keys['left shift']:
             speed_limit *= 0.55
 
-        # Стрейфы WASD
         wish_dir = Vec3(held_keys['d'] - held_keys['a'], 0, held_keys['w'] - held_keys['s'])
         if wish_dir.length() > 0:
             wish_dir = (self.forward * wish_dir.z + self.right * wish_dir.x).normalized()
@@ -762,7 +770,6 @@ class Player(Entity):
         horiz_vel = Vec3(self.velocity.x, 0, self.velocity.z)
 
         if self.grounded:
-            # Контр-стрейфы (мгновенная остановка при нажатии противоположной клавиши)
             is_counter = (wish_dir.length() > 0 and horiz_vel.length() > 0.4 and wish_dir.dot(horiz_vel.normalized()) < -0.25)
             fric = self.friction * (2.8 if is_counter else 1.0)
             spd = horiz_vel.length()
@@ -795,7 +802,6 @@ class Player(Entity):
         self.velocity.x = horiz_vel.x
         self.velocity.z = horiz_vel.z
 
-        # Коллизии с автоматическим подъемом на ступеньки/рампы высотой до 0.42м
         delta = self.velocity * time.dt
         body_h = 1.15 if self.is_crouching else 1.75
         if delta.x != 0:
@@ -827,7 +833,6 @@ class Player(Entity):
             self.y = 0
             self.velocity.y = 0
 
-        # Покачивание оружия и ног
         spd = Vec2(self.velocity.x, self.velocity.z).length()
         root = self.vm['root']
         if spd > 0.5 and self.grounded:
@@ -841,7 +846,6 @@ class Player(Entity):
             self.left_leg.rotation_x = lerp(self.left_leg.rotation_x, 0, time.dt * 10)
             self.right_leg.rotation_x = lerp(self.right_leg.rotation_x, 0, time.dt * 10)
 
-        # Плавный возврат отдачи после окончания спрея
         if time.time() - self.last_shot_time > 0.22:
             self.spray_index = 0
             if self.recoil_recovery.length() > 0.01:
@@ -875,7 +879,6 @@ class Player(Entity):
         root = self.vm['root']
         root.rotation = Vec3(0, 0, 0)
 
-        # Бросок гранаты
         if w['slot'] == 'grenade':
             self.last_shot_time = now
             power = 11.0 if right_click else 24.5
@@ -885,7 +888,6 @@ class Player(Entity):
             self.equip(self.inventory['primary'] or self.inventory['secondary'])
             return
 
-        # Удар ножом
         if self.current_key == 'knife':
             self.last_shot_time = now
             Audio(w['sound'], autoplay=True)
@@ -901,7 +903,6 @@ class Player(Entity):
                     gm.show_hitmarker(False)
             return
 
-        # Огнестрельное оружие
         mag, res = self.ammo[self.current_key]
         if mag <= 0:
             self.reload()
@@ -911,7 +912,6 @@ class Player(Entity):
         self.last_shot_time = now
         Audio(w['sound'], autoplay=True)
 
-        # Вспышка, отдача viewmodel и откат затвора при каждом выстреле
         muzzle = self.vm['muzzle']
         bolt = self.vm['bolt']
         muzzle.enabled = True
@@ -923,7 +923,6 @@ class Player(Entity):
         bolt.position = b_orig + Vec3(0, 0, -0.06)
         bolt.animate_position(b_orig, duration=0.08)
 
-        # Контроль спрея: чем дольше зажим, тем сильнее паттерн отдачи
         pattern = w['recoil']
         px, py = pattern[min(self.spray_index, len(pattern) - 1)]
         self.spray_index += 1
@@ -944,13 +943,16 @@ class Player(Entity):
         if self.current_key == 'awp' and self.is_scoped:
             self.set_scope(False)
 
-        # Рейкаст + Трассер пули
         start_tracer = muzzle.world_position if not self.is_scoped else (camera.world_position + camera.down * 0.1)
         hit = raycast(camera.world_position, shoot_dir, distance=140, ignore=[self, root, muzzle])
         end_point = hit.world_point if hit.hit else (camera.world_position + shoot_dir * 100)
         BulletTracer(start_tracer, end_point)
 
         if hit.hit:
+            # Генерация искр при попадании
+            for _ in range(3):
+                ImpactParticle(hit.world_point, hit.world_normal)
+
             bot = getattr(hit.entity, 'bot_owner', None)
             if bot and bot.alive:
                 part = getattr(hit.entity, 'hitbox_part', 'chest')
@@ -1084,7 +1086,7 @@ class Bot(Entity):
 
 
 # =====================================================================
-# 8. РАБОЧЕЕ МЕНЮ ЗАКУПКИ CS2 (КЛАВИША B — БЕЗ БАГОВ ЗАМЫКАНИЯ)
+# 8. МЕНЮ ЗАКУПКИ
 # =====================================================================
 class BuyButton(Button):
     def __init__(self, buy_menu, item_code, **kwargs):
@@ -1103,12 +1105,12 @@ class BuyMenu(Entity):
         self.gm = gm
 
         Entity(parent=self, model='quad', scale=(1.15, 0.78), color=rgb255(14, 18, 24, 240))
-        Text(parent=self, text='ЗАКУПОЧНОЕ МЕНЮ CS2  [B / Esc - Закрыть]', origin=(0, 0), position=(0, 0.34), scale=1.35, color=color.orange)
-        self.bal_text = Text(parent=self, text='Баланс: $16000', origin=(0, 0), position=(0, 0.27), scale=1.25, color=color.green)
+        Text(parent=self, text='ЗАКУПОЧНОЕ МЕНЮ CS2  [B / Esc - Закрыть]', origin=(0, 0), position=(0, 0.34, -0.1), scale=1.35, color=color.orange)
+        self.bal_text = Text(parent=self, text='Баланс: $16000', origin=(0, 0), position=(0, 0.27, -0.1), scale=1.25, color=color.green)
 
-        Text(parent=self, text='ПИСТОЛЕТЫ', origin=(0, 0), position=(-0.36, 0.20), scale=1.0, color=color.light_gray)
-        Text(parent=self, text='ВИНТОВКИ / AWP', origin=(0, 0), position=(0.0, 0.20), scale=1.0, color=color.light_gray)
-        Text(parent=self, text='БРОНЯ И ГРАНАТЫ', origin=(0, 0), position=(0.36, 0.20), scale=1.0, color=color.light_gray)
+        Text(parent=self, text='ПИСТОЛЕТЫ', origin=(0, 0), position=(-0.36, 0.20, -0.1), scale=1.0, color=color.light_gray)
+        Text(parent=self, text='ВИНТОВКИ / AWP', origin=(0, 0), position=(0.0, 0.20, -0.1), scale=1.0, color=color.light_gray)
+        Text(parent=self, text='БРОНЯ И ГРАНАТЫ', origin=(0, 0), position=(0.36, 0.20, -0.1), scale=1.0, color=color.light_gray)
 
         columns = [
             (-0.36, [
@@ -1138,7 +1140,7 @@ class BuyMenu(Entity):
                     item_code=code,
                     parent=self,
                     text=label,
-                    position=(col_x, y_pos),
+                    position=(col_x, y_pos, -0.1),
                     scale=(0.33, 0.066),
                     color=rgb255(38, 44, 54),
                     highlight_color=rgb255(65, 78, 95)
@@ -1184,7 +1186,7 @@ class BuyMenu(Entity):
 
 
 # =====================================================================
-# 9. ГЛАВНОЕ МЕНЮ CS2 (ВЫБОР РЕЖИМА: ОФФЛАЙН / РАДИО-COM / LAN)
+# 9. ГЛАВНОЕ МЕНЮ (МАКСИМАЛЬНАЯ ЧЕТКОСТЬ И РАЗРЕШЕНИЕ)
 # =====================================================================
 class MainMenu(Entity):
     def __init__(self, on_start_game):
@@ -1192,11 +1194,13 @@ class MainMenu(Entity):
         self.on_start_game = on_start_game
         self.selected_mode = 'OFFLINE'
 
-        Entity(parent=self, model='quad', scale=(3, 2), color=rgb255(16, 21, 30))
+        # Окно-подложка
+        Entity(parent=self, model='quad', scale=(3, 2), color=rgb255(14, 18, 24))
 
-        Text(parent=self, text='COUNTER-STRIKE 2', origin=(0, 0), position=(0, 0.41), scale=2.0, color=color.orange)
-        Text(parent=self, text='PYTHON EDITION', origin=(0, 0), position=(0, 0.35), scale=1.0, color=color.light_gray)
-        self.mode_label = Text(parent=self, text='Режим: ОФФЛАЙН (4 БОТА НА AIM MAP)', origin=(0, 0), position=(0, 0.27), scale=1.05, color=color.cyan)
+        # Важно: origin=(0, 0) и z=-0.1 для исключения размытия при наложении
+        Text(parent=self, text='COUNTER-STRIKE 2', origin=(0, 0), position=(0, 0.41, -0.1), scale=2.0, color=color.orange)
+        Text(parent=self, text='PYTHON EDITION', origin=(0, 0), position=(0, 0.35, -0.1), scale=1.0, color=color.light_gray)
+        self.mode_label = Text(parent=self, text='Режим: ОФФЛАЙН (4 БОТА НА AIM MAP)', origin=(0, 0), position=(0, 0.27, -0.1), scale=1.05, color=color.cyan)
 
         modes = [
             ("1. ОФФЛАЙН С БОТАМИ (AIM MAP)", 'OFFLINE', 0.18),
@@ -1206,20 +1210,26 @@ class MainMenu(Entity):
         ]
         self.mode_buttons = {}
         for label, m_key, y in modes:
-            b = Button(parent=self, text=label, position=(0, y), scale=(0.78, 0.060), color=rgb255(36, 44, 56))
+            b = Button(
+                parent=self, 
+                text=label, 
+                position=(0, y, -0.1), 
+                scale=(0.78, 0.060), 
+                color=rgb255(36, 44, 56),
+                highlight_color=rgb255(225, 105, 20)
+            )
             b.text_entity.scale = 0.72
             b.on_click = lambda k=m_key: self.select_mode(k)
             self.mode_buttons[m_key] = b
 
-        # Поле ввода COM-порта / IP и скорости бод
-        self.param_input = InputField(parent=self, default_value='COM3', position=(-0.14, -0.15), scale=(0.48, 0.055), enabled=False)
-        self.baud_input = InputField(parent=self, default_value='115200', position=(0.25, -0.15), scale=(0.26, 0.055), enabled=False)
+        self.param_input = InputField(parent=self, default_value='COM3', position=(-0.14, -0.15, -0.1), scale=(0.48, 0.055), enabled=False)
+        self.baud_input = InputField(parent=self, default_value='115200', position=(0.25, -0.15, -0.1), scale=(0.26, 0.055), enabled=False)
 
-        play_btn = Button(parent=self, text='ИГРАТЬ', position=(-0.16, -0.26), scale=(0.44, 0.08), color=rgb255(42, 145, 65), highlight_color=rgb255(55, 175, 80))
+        play_btn = Button(parent=self, text='ИГРАТЬ', position=(-0.16, -0.26, -0.1), scale=(0.44, 0.08), color=rgb255(42, 145, 65), highlight_color=rgb255(55, 175, 80))
         play_btn.text_entity.scale = 1.1
         play_btn.on_click = self.launch
 
-        quit_btn = Button(parent=self, text='ВЫХОД', position=(0.24, -0.26), scale=(0.30, 0.08), color=rgb255(145, 40, 40))
+        quit_btn = Button(parent=self, text='ВЫХОД', position=(0.24, -0.26, -0.1), scale=(0.30, 0.08), color=rgb255(145, 40, 40))
         quit_btn.text_entity.scale = 1.0
         quit_btn.on_click = application.quit
 
@@ -1227,7 +1237,7 @@ class MainMenu(Entity):
             parent=self,
             text='1/2/3 - Оружие | Q - Flash | X - Molotov | C - Smoke | T - HE | R - Перезарядка | F - Осмотр | B - Магазин',
             origin=(0, 0),
-            position=(0, -0.39),
+            position=(0, -0.39, -0.1),
             scale=0.78,
             color=color.light_gray
         )
@@ -1264,7 +1274,7 @@ class MainMenu(Entity):
 
 
 # =====================================================================
-# 10. ИГРОВОЙ МЕНЕДЖЕР
+# 10. ИГРОВОЙ МЕНЕДЖЕР (ТАКТОВАЯ СЕТЬ 15 ГЦ ДЛЯ ПЛАТ HC-12)
 # =====================================================================
 class GameManager:
     def __init__(self):
@@ -1293,15 +1303,15 @@ class GameManager:
         self.scope_v = Entity(parent=self.hud_root, model='quad', scale=(0.002, 2), color=color.black, enabled=False)
         self.flash_overlay = Entity(parent=self.hud_root, model='quad', scale=(2, 2), color=rgb255(255, 255, 255, 0), enabled=False)
 
-        self.hitmarker = Text(parent=self.hud_root, text='X', origin=(0, 0), position=(0, 0), scale=1.5, color=color.red, enabled=False)
-        self.top_hud = Text(parent=self.hud_root, text='T 0 : 0 CT  |  00:04', origin=(0, 0), position=(0, 0.46), scale=1.5)
-        self.hp_hud = Text(parent=self.hud_root, text='HP: 100   AP: 100+', position=(-0.55, -0.43), scale=1.6)
-        self.money_hud = Text(parent=self.hud_root, text='$16000  [B] Магазин', position=(-0.55, 0.42), scale=1.25, color=color.green)
-        self.ammo_hud = Text(parent=self.hud_root, text='AK-47  |  30 / 90', position=(0.22, -0.43), scale=1.6)
-        self.grenade_hud = Text(parent=self.hud_root, text='[Q] Flash | [X] Molotov | [C] Smoke | [T] HE', position=(0.05, -0.36), scale=0.95, color=color.cyan)
+        self.hitmarker = Text(parent=self.hud_root, text='X', origin=(0, 0), position=(0, 0, -0.1), scale=1.5, color=color.red, enabled=False)
+        self.top_hud = Text(parent=self.hud_root, text='T 0 : 0 CT  |  00:04', origin=(0, 0), position=(0, 0.46, -0.1), scale=1.5)
+        self.hp_hud = Text(parent=self.hud_root, text='HP: 100   AP: 100+', position=(-0.55, -0.43, -0.1), scale=1.6)
+        self.money_hud = Text(parent=self.hud_root, text='$16000  [B] Магазин', position=(-0.55, 0.42, -0.1), scale=1.25, color=color.green)
+        self.ammo_hud = Text(parent=self.hud_root, text='AK-47  |  30 / 90', position=(0.22, -0.43, -0.1), scale=1.6)
+        self.grenade_hud = Text(parent=self.hud_root, text='[Q] Flash | [X] Molotov | [C] Smoke | [T] HE', position=(0.05, -0.36, -0.1), scale=0.95, color=color.cyan)
         self.killfeed_lines = []
-        self.killfeed_hud = Text(parent=self.hud_root, text='', position=(0.22, 0.42), scale=1.05, color=color.orange)
-        self.banner_hud = Text(parent=self.hud_root, text='', origin=(0, 0), position=(0, 0.25), scale=1.5, color=color.yellow)
+        self.killfeed_hud = Text(parent=self.hud_root, text='', position=(0.22, 0.42, -0.1), scale=1.05, color=color.orange)
+        self.banner_hud = Text(parent=self.hud_root, text='', origin=(0, 0), position=(0, 0.25, -0.1), scale=1.5, color=color.yellow)
 
         self.main_menu = MainMenu(self.start_session)
 
@@ -1412,7 +1422,8 @@ class GameManager:
                     self.on_round_end(player_won=True)
 
             now = time.time()
-            if now - self.last_net_send >= 0.035:
+            # Оптимальная частота 15 Гц (пауза 0.065с) для маломощных HC-12 / E32 LoRa
+            if now - self.last_net_send >= 0.065:
                 self.last_net_send = now
                 self.net.send_state(self.player.position, self.player.rotation_y, self.player.is_crouching, self.player.alive)
 
@@ -1465,7 +1476,6 @@ def input(key):
     if not gm.started:
         return
     p = gm.player
-    # Бинды оружия и гранат как в CS2
     if key == '1':
         p.equip(p.inventory['primary'])
     elif key == '2':
