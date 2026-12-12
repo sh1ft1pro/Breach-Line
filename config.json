@@ -1,0 +1,31 @@
+{
+    "resolution": [
+        1920,
+        1080
+    ],
+    "fullscreen": false,
+    "aspect_mode": "16:9",
+    "shadows": true,
+    "render_distance": 250,
+    "sensitivity": 25.0,
+    "zoom_sensitivity": 18.0,
+    "invert_y": false,
+    "com_port": "COM3",
+    "com_baud": 115200,
+    "keybinds": {
+        "forward": "w",
+        "backward": "s",
+        "left": "a",
+        "right": "d",
+        "jump": "space",
+        "jump_wheel": "scroll up",
+        "crouch": "left control",
+        "walk": "left shift",
+        "reload": "r",
+        "inspect": "f",
+        "buy": "b",
+        "voice": "v"
+    },
+    "antialiasing": true,
+    "voice_enabled": true
+}
